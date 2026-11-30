@@ -216,14 +216,28 @@ Simulation error can be accounted for by resampling agents :math:`r = 1, \dots, 
 Standard Errors
 ~~~~~~~~~~~~~~~
 
-An estimate of the asymptotic covariance matrix of :math:`\sqrt{N}(\hat{\theta} - \theta_0)` is
+An estimate of the asymptotic covariance matrix of :math:`\sqrt{N}(\hat{\theta} - \theta_0)`, in which :math:`\theta` is stacked with any concentrated out elements of :math:`\beta` and :math:`\gamma`, is
 
-.. math:: (\bar{G}'W\bar{G})^{-1}\bar{G}'WSW\bar{G}(\bar{G}'W\bar{G})^{-1}.
+.. math:: \Psi S \Psi'
    :label: covariances
 
-Standard errors are the square root of the diagonal of this matrix divided by :math:`N`.
+where :math:`\Psi` is the sensitivity of the estimates to the moments. Standard errors are the square root of the diagonal of this matrix divided by :math:`N`.
 
-If the weighting matrix was chosen such that :math:`W = S^{-1}`, this simplifies to
+To define :math:`\Psi`, split :math:`\bar{G}` into columns :math:`\bar{G}_\theta` for :math:`\theta` and :math:`\bar{G}_\beta` for the concentrated out parameters, which are held fixed when differentiating :math:`\xi` and :math:`\omega`. Let a subscript :math:`L` select the rows of the demand- and supply-side moments, which concentrate out these parameters, and let :math:`W_L` be their block of :math:`W`. The concentrated out parameters respond to :math:`\theta` and to the moments according to
+
+.. math:: A = -(\bar{G}_{L\beta}'W_L\bar{G}_{L\beta})^{-1}\bar{G}_{L\beta}'W_L\bar{G}_{L\theta}, \quad \Upsilon = -(\bar{G}_{L\beta}'W_L\bar{G}_{L\beta})^{-1}\bar{G}_{L\beta}'W_L \begin{bmatrix} I & 0 \end{bmatrix},
+
+so the Jacobian of the moments along the concentrated path is :math:`\bar{G}_\theta + \bar{G}_\beta A`. Then
+
+.. math:: \Psi = \begin{bmatrix} \Psi_\theta \\ \Upsilon + A\Psi_\theta \end{bmatrix}, \quad \Psi_\theta = -\left[(\bar{G}_\theta + \bar{G}_\beta A)'W(\bar{G}_\theta + \bar{G}_\beta A)\right]^{-1}(\bar{G}_\theta + \bar{G}_\beta A)'W(I + \bar{G}_\beta\Upsilon).
+
+When only the demand- and supply-side moments depend on the concentrated out parameters and :math:`W` does not pair these moments with any others, :math:`\Psi = -(\bar{G}'W\bar{G})^{-1}\bar{G}'W` and :eq:`covariances` is the familiar
+
+.. math:: (\bar{G}'W\bar{G})^{-1}\bar{G}'WSW\bar{G}(\bar{G}'W\bar{G})^{-1}.
+
+Covariance moments depend on the concentrated out parameters through :math:`\xi` and :math:`\omega`, so with them the simplification does not hold.
+
+Unadjusted covariances replace :math:`S` with :math:`W^{-1}`. With the simplification, this gives
 
 .. math:: (\bar{G}'W\bar{G})^{-1}.
    :label: unadjusted_covariances
