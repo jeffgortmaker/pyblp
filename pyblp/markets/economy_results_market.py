@@ -416,14 +416,17 @@ class EconomyResultsMarket(Market):
         if self.K2 == 0:
             mu = 0
 
-        # compute the exponentiated utilities that will be summed in the expression for consumer surplus (re-scale for
-        #   robustness to overflow)
+        # compute the exponentiated utilities that will be summed in the expression for consumer surplus, re-scaling by
+        #   the maximum utility for each agent or, with nesting, by the maximum utility in each group for each agent for
+        #   robustness to overflow and underflow
         utilities = delta + mu
-        if self.H > 0:
+        if self.H == 0:
+            utility_reduction = np.clip(utilities.max(axis=0, keepdims=True), 0, None)
+            exp_utilities = np.exp(utilities - utility_reduction)
+        else:
             utilities /= 1 - self.rho
-        utility_reduction = np.clip(utilities.max(axis=0, keepdims=True), 0, None)
-        exp_utilities = np.exp(utilities - utility_reduction)
-        scale_weights = 1
+            group_reduction = self.groups.max(utilities)
+            exp_utilities = np.exp(utilities - self.groups.expand(group_reduction))
 
         # optionally adjust for agent-specific product availability
         if self.agents.availability.size > 0:
@@ -435,23 +438,24 @@ class EconomyResultsMarket(Market):
                 if product_id in eliminate_product_ids:
                     exp_utilities[j] = 0
 
-        # handle nesting
+        # handle nesting with weighted inclusive values, adding back each group's reduction and re-scaling by their
+        #   maximum for each agent
         if self.H == 0:
             log_scale = -utility_reduction
         else:
             with np.errstate(divide='ignore', invalid='ignore'):
-                exp_utilities = np.exp(np.log(self.groups.sum(exp_utilities)) * (1 - self.group_rho))
+                weighted_inclusives = (np.log(self.groups.sum(exp_utilities)) + group_reduction) * (1 - self.group_rho)
+            inclusive_reduction = np.clip(weighted_inclusives.max(axis=0, keepdims=True), 0, None)
+            with np.errstate(invalid='ignore'):
+                exp_utilities = np.exp(weighted_inclusives - inclusive_reduction)
             exp_utilities[~np.isfinite(exp_utilities)] = 0
-            min_rho: float = np.min(self.group_rho)
-            log_scale = -utility_reduction * (1 - min_rho)
-            if self.rho_size > 1:
-                scale_weights = np.exp(-utility_reduction * (self.group_rho - min_rho))
+            log_scale = -inclusive_reduction
 
         # compute the derivatives of utility with respect to prices, which are assumed to be constant across products
         derivatives = -self.compute_utility_derivatives('prices')[0]
 
         # compute individual-level consumer surpluses
-        numerator = np.log(np.exp(log_scale) + (scale_weights * exp_utilities).sum(axis=0, keepdims=True)) - log_scale
+        numerator = np.log(np.exp(log_scale) + exp_utilities.sum(axis=0, keepdims=True)) - log_scale
         surpluses = numerator / derivatives
         if keep_all:
             return surpluses, errors

@@ -527,6 +527,10 @@ class Groups(object):
         """Compute the mean of each group."""
         return self.sum(matrix) / self.counts[:, None]
 
+    def max(self, matrix: Array) -> Array:
+        """Compute the maximum of each group."""
+        return np.maximum.reduceat(matrix[self.sort_indices], self.reduce_indices)
+
     def expand(self, statistics: Array) -> Array:
         """Expand statistics for each group to the size of the original matrix."""
         return statistics[self.codes]
