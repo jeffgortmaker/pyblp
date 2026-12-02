@@ -2427,10 +2427,8 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
 
     # test that parameter covariances are computed with the covariances that are not PSD, and that any negative
     #   eigenvalues of the parameter covariances are replaced with zeros
-    G = few_results.moments_jacobian
-    W = few_results.W
-    bread = scipy.linalg.inv(G.T @ W @ G)
-    expected_covariances = replace_negative_eigenvalues(bread @ G.T @ W @ S @ W @ G @ bread)
+    sensitivity = few_results.parameter_sensitivity
+    expected_covariances = replace_negative_eigenvalues(sensitivity @ S @ sensitivity.T)
     np.testing.assert_allclose(few_results.parameter_covariances, expected_covariances, atol=1e-14, rtol=1e-8)
 
     # clustering twice by the same IDs is the same as clustering once
