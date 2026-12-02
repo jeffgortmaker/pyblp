@@ -29,7 +29,6 @@ from pyblp import (
 )
 from pyblp.markets.market import Market
 from pyblp.parameters import BetaParameter, GammaParameter, PhiParameter
-from pyblp.utilities.algebra import precisely_identify_psd
 from pyblp.utilities.basics import (
     Array,
     Options,
@@ -2291,9 +2290,10 @@ def test_logit(
 @pytest.mark.usefixtures('simulated_problem')
 def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None:
     """Test that multi-way clustered moment covariances combine one-way clustered covariances according to the
-    inclusion-exclusion formula of Cameron, Gelbach, and Miller (2011), that any negative eigenvalues of these
-    covariances are replaced with zeros, which given a weighting matrix can only increase standard errors, and that
-    two-way clustered Logit standard errors are the same as those from the linearmodels package.
+    inclusion-exclusion formula of Cameron, Gelbach, and Miller (2011), that when they are not PSD, the updated
+    weighting matrix is the pseudo-inverse of these covariances with negative eigenvalues replaced with zeros and
+    negative eigenvalues of parameter covariances are replaced with zeros, and that two-way clustered Logit standard
+    errors are the same as those from the linearmodels package.
     """
     _, simulation_results, problem, solve_options, problem_results = simulated_problem
 
@@ -2331,6 +2331,11 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
         """Create IDs for clusters that are intersections of clusters in different dimensions."""
         return np.unique(np.c_[columns].astype(np.int64), axis=0, return_inverse=True)[1].flatten()
 
+    def replace_negative_eigenvalues(x: Array) -> Array:
+        """Replace any negative eigenvalues of a symmetric matrix with zeros."""
+        eigenvalues, eigenvectors = scipy.linalg.eigh(x)
+        return (eigenvectors * np.clip(eigenvalues, 0, None)) @ eigenvectors.T
+
     # cluster in three dimensions
     dimensions = [
         problem.products.clustering_ids.flatten(),
@@ -2338,34 +2343,37 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
         problem.products.firm_ids.flatten(),
     ]
 
-    # disable the replacement of negative eigenvalues and test that multi-way clustered covariances are the combination
-    #   of one-way clustered covariances for clusters defined by each nonempty subset of dimensions
-    psd_tolerances = (pyblp.options.psd_atol, pyblp.options.psd_rtol)
-    pyblp.options.psd_atol = pyblp.options.psd_rtol = np.inf
+    # test that multi-way clustered covariances are the combination of one-way clustered covariances for clusters
+    #   defined by each nonempty subset of dimensions
     results = solve(*dimensions)
     expected = np.zeros_like(results.moments_covariances)
     for size in range(1, len(dimensions) + 1):
         for subset in itertools.combinations(dimensions, size):
             expected += (-1)**(size + 1) * solve(intersect(*subset)).moments_covariances
-    pyblp.options.psd_atol, pyblp.options.psd_rtol = psd_tolerances
     np.testing.assert_allclose(results.moments_covariances, expected, atol=1e-14, rtol=1e-10)
 
-    # test that negative eigenvalues of aggregate moment covariances that are not PSD are replaced with zeros
+    # with only two clusters in each of two dimensions, the moments summed within the four intersected clusters span
+    #   one more dimension than those summed within the two clusters of each dimension, so in some direction only the
+    #   subtracted covariances are nonzero and the aggregate multi-way clustered covariances are not PSD
+    few_dimensions = [np.arange(problem.N) % 2, 2 * np.arange(problem.N) // problem.N]
+    few_results = solve(*few_dimensions)
+    S = few_results.moments_covariances
     M = problem.MD + problem.MS + problem.MC
-    replaced_results = solve(*dimensions)
-    S = results.moments_covariances[:M, :M]
-    replaced_S = replaced_results.moments_covariances[:M, :M]
-    if precisely_identify_psd(S)[0]:
-        np.testing.assert_array_equal(replaced_S, S)
-    else:
-        eigenvalues, eigenvectors = scipy.linalg.eigh(S)
-        expected_S = (eigenvectors * np.clip(eigenvalues, 0, None)) @ eigenvectors.T
-        np.testing.assert_allclose(replaced_S, expected_S, atol=1e-14, rtol=1e-10)
-    np.testing.assert_array_equal(replaced_results.moments_covariances[M:, M:], results.moments_covariances[M:, M:])
+    eigenvalues = scipy.linalg.eigvalsh(S[:M, :M])
+    assert eigenvalues.min() < -1e-8 * np.abs(eigenvalues).max()
 
-    # since the replacement adds a PSD matrix to the moment covariances, it can only increase parameter covariances
-    difference = replaced_results.parameter_covariances - results.parameter_covariances
-    assert (scipy.linalg.eigvalsh(difference) >= -1e-10 * np.abs(difference).max()).all()
+    # test that the updated weighting matrix is the pseudo-inverse of these covariances with negative eigenvalues
+    #   replaced with zeros
+    expected_W = scipy.linalg.pinvh(replace_negative_eigenvalues(S))
+    np.testing.assert_allclose(few_results.updated_W, expected_W, atol=1e-8 * np.abs(expected_W).max(), rtol=1e-6)
+
+    # test that parameter covariances are computed with the covariances that are not PSD, and that any negative
+    #   eigenvalues of the parameter covariances are replaced with zeros
+    G = few_results.moments_jacobian
+    W = few_results.W
+    bread = scipy.linalg.inv(G.T @ W @ G)
+    expected_covariances = replace_negative_eigenvalues(bread @ G.T @ W @ S @ W @ G @ bread)
+    np.testing.assert_allclose(few_results.parameter_covariances, expected_covariances, atol=1e-14, rtol=1e-8)
 
     # clustering twice by the same IDs is the same as clustering once
     once_results = solve(dimensions[0])
@@ -2379,25 +2387,29 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
     with pytest.raises(ValueError, match="at least two distinct IDs"):
         solve(dimensions[0], np.zeros(problem.N))
 
-    # for simple Logit problems, compare two-way clustered standard errors with those from linearmodels, which supports
-    #   two-way clustering for 2SLS, but doesn't replace negative eigenvalues
+    # for simple Logit problems, compare two-way clustered covariances with those from linearmodels, which supports
+    #   two-way clustering for 2SLS, including when moment covariances are not PSD, but doesn't replace negative
+    #   eigenvalues of parameter covariances
     if problem.K2 == 0 and problem.K3 == 0 and problem.H == 0 and problem.epsilon_scale == 1:
-        pyblp.options.psd_atol = pyblp.options.psd_rtol = np.inf
-        results1 = solve(dimensions[0], dimensions[1])
-        pyblp.options.psd_atol, pyblp.options.psd_rtol = psd_tolerances
         import linearmodels
-        model = linearmodels.IV2SLS(
-            results1.delta,
-            exog=None,
-            endog=problem.products.X1,
-            instruments=problem.products.ZD,
-        )
-        clusters = np.c_[dimensions[0], dimensions[1]].astype(np.int64)
-        results2 = model.fit(cov_type='clustered', clusters=clusters, debiased=False)
-        for key1, key2 in [('beta', 'params'), ('beta_se', 'std_errors')]:
-            values1 = getattr(results1, key1)
-            values2 = np.c_[getattr(results2, key2)]
-            np.testing.assert_allclose(values1, values2, atol=1e-10, rtol=1e-8, err_msg=key1)
+        for columns in [dimensions[:2], few_dimensions]:
+            results1 = solve(*columns)
+            model = linearmodels.IV2SLS(
+                results1.delta,
+                exog=None,
+                endog=problem.products.X1,
+                instruments=problem.products.ZD,
+            )
+            clusters = np.column_stack(columns).astype(np.int64)
+            results2 = model.fit(cov_type='clustered', clusters=clusters, debiased=False)
+            covariances2 = replace_negative_eigenvalues(np.asarray(results2.cov))
+            np.testing.assert_allclose(results1.beta, np.c_[results2.params], atol=1e-10, rtol=1e-8)
+            np.testing.assert_allclose(
+                results1.parameter_covariances / problem.N, covariances2, atol=1e-14, rtol=1e-8
+            )
+            np.testing.assert_allclose(
+                results1.beta_se, np.c_[np.sqrt(covariances2.diagonal())], atol=1e-10, rtol=1e-8
+            )
 
 
 @pytest.mark.usefixtures('simulated_problem')
