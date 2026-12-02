@@ -529,7 +529,7 @@ class ProblemResults(EconomyResults):
                 covariance_moments_mean,
                 center_moments,
             )
-            self.updated_W, W_errors = compute_gmm_weights(S_for_weights)
+            self.updated_W, W_errors = compute_gmm_weights(S_for_weights, clustered=W_type == 'clustered')
             self._errors.extend(W_errors)
 
             # compute moments Jacobian and covariances
@@ -602,7 +602,8 @@ class ProblemResults(EconomyResults):
             se_description = "Robust SEs"
         else:
             assert self._se_type == 'clustered'
-            se_description = f'Robust SEs Adjusted for {np.unique(self.problem.products.clustering_ids).size} Clusters'
+            counts = [str(np.unique(ids).size) for ids in self.problem.products.clustering_ids.T]
+            se_description = f'Robust SEs Adjusted for {" and ".join(counts)} Clusters'
 
         # add sections formatting estimates and moments
         sections.append(self._parameters.format_estimates(

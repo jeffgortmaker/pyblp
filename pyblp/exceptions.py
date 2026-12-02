@@ -59,6 +59,51 @@ class InvalidMomentCovariancesError(Error):
     """Failed to compute a weighting matrix because of invalid estimated covariances of GMM moments."""
 
 
+class ReducedRankWeightingMatrixError(Error):
+    """Multi-way clustered covariances of GMM moments were not positive semidefinite, so the updated weighting matrix
+    has reduced rank. It is the Moore-Penrose pseudo-inverse of the covariance matrix with negative eigenvalues replaced
+    with zeros.
+
+    This is more likely when there are only a few clusters in a dimension.
+
+    """
+
+    _replaced: int
+    _total: int
+
+    def __init__(self, replaced: int, total: int) -> None:
+        """Store eigenvalue counts."""
+        super().__init__()
+        self._replaced = replaced
+        self._total = total
+
+    def __str__(self) -> str:
+        """Supplement the error with the counts."""
+        return f"{super().__str__()} Number of replaced eigenvalues: {self._replaced} out of {self._total}."
+
+
+class IndefiniteParameterCovariancesError(Error):
+    """Clustered covariances of GMM parameters were not positive semidefinite, so their negative eigenvalues were
+    replaced with zeros, as suggested by Cameron, Gelbach, and Miller (2011).
+
+    This can happen with multi-way clustering, and is more likely when there are only a few clusters in a dimension.
+
+    """
+
+    _replaced: int
+    _total: int
+
+    def __init__(self, replaced: int, total: int) -> None:
+        """Store eigenvalue counts."""
+        super().__init__()
+        self._replaced = replaced
+        self._total = total
+
+    def __str__(self) -> str:
+        """Supplement the error with the counts."""
+        return f"{super().__str__()} Number of replaced eigenvalues: {self._replaced} out of {self._total}."
+
+
 class GenericNumericalError(NumericalError):
     """Encountered a numerical error."""
 

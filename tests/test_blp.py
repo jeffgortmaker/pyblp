@@ -21,6 +21,7 @@ from pyblp import (
     MicroMoment,
     Optimization,
     Problem,
+    ProblemResults,
     Simulation,
     build_ownership,
     data_to_dict,
@@ -2284,6 +2285,131 @@ def test_logit(
         J2 = results2.j_stat.stat
         np.testing.assert_allclose(F1, F2, atol=1e-10, rtol=1e-8)
         np.testing.assert_allclose(J1, J2, atol=1e-10, rtol=1e-8)
+
+
+@pytest.mark.usefixtures('simulated_problem')
+def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None:
+    """Test that multi-way clustered moment covariances combine one-way clustered covariances according to the
+    inclusion-exclusion formula of Cameron, Gelbach, and Miller (2011), that when they are not PSD, the updated
+    weighting matrix is the pseudo-inverse of these covariances with negative eigenvalues replaced with zeros and
+    negative eigenvalues of parameter covariances are replaced with zeros, and that two-way clustered Logit standard
+    errors are the same as those from the linearmodels package.
+    """
+    _, simulation_results, problem, solve_options, problem_results = simulated_problem
+
+    # make product data mutable, keeping the problem's instruments but not its clustering IDs
+    product_data = {k: simulation_results.product_data[k] for k in simulation_results.product_data.dtype.names}
+    product_data.update({
+        'demand_instruments': problem.products.ZD,
+        'supply_instruments': problem.products.ZS,
+        'covariance_instruments': problem.products.ZC,
+        'lag_indices': problem.products.lag_indices,
+    })
+    del product_data['clustering_ids']
+
+    # only compute results at the initial parameter values to save time, and fix the weighting matrix so that an initial
+    #   update with micro moments doesn't depend on clusters
+    updated_solve_options = copy.deepcopy(solve_options)
+    updated_solve_options.update({
+        'optimization': Optimization('return'),
+        'W': problem_results.W,
+        'W_type': 'clustered',
+        'se_type': 'clustered',
+    })
+
+    def solve(*columns: Array) -> ProblemResults:
+        """Solve the problem with a column of clustering IDs for each clustering dimension."""
+        clustering_data = {f'clustering_ids{i}': c for i, c in enumerate(columns)}
+        new_problem = simulation_results.to_problem(
+            problem.product_formulations,
+            {**product_data, **clustering_data},
+            add_exogenous=False,
+        )
+        return new_problem.solve(**updated_solve_options)
+
+    def intersect(*columns: Array) -> Array:
+        """Create IDs for clusters that are intersections of clusters in different dimensions."""
+        return np.unique(np.c_[columns].astype(np.int64), axis=0, return_inverse=True)[1].flatten()
+
+    def replace_negative_eigenvalues(x: Array) -> Array:
+        """Replace any negative eigenvalues of a symmetric matrix with zeros."""
+        eigenvalues, eigenvectors = scipy.linalg.eigh(x)
+        return (eigenvectors * np.clip(eigenvalues, 0, None)) @ eigenvectors.T
+
+    # cluster in three dimensions
+    dimensions = [
+        problem.products.clustering_ids.flatten(),
+        problem.products.market_ids.flatten(),
+        problem.products.firm_ids.flatten(),
+    ]
+
+    # test that multi-way clustered covariances are the combination of one-way clustered covariances for clusters
+    #   defined by each nonempty subset of dimensions
+    results = solve(*dimensions)
+    expected = np.zeros_like(results.moments_covariances)
+    for size in range(1, len(dimensions) + 1):
+        for subset in itertools.combinations(dimensions, size):
+            expected += (-1)**(size + 1) * solve(intersect(*subset)).moments_covariances
+    np.testing.assert_allclose(results.moments_covariances, expected, atol=1e-14, rtol=1e-10)
+
+    # with only two clusters in each of two dimensions, the moments summed within the four intersected clusters span
+    #   one more dimension than those summed within the two clusters of each dimension, so in some direction only the
+    #   subtracted covariances are nonzero and the aggregate multi-way clustered covariances are not PSD
+    few_dimensions = [np.arange(problem.N) % 2, 2 * np.arange(problem.N) // problem.N]
+    few_results = solve(*few_dimensions)
+    S = few_results.moments_covariances
+    M = problem.MD + problem.MS + problem.MC
+    eigenvalues = scipy.linalg.eigvalsh(S[:M, :M])
+    assert eigenvalues.min() < -1e-8 * np.abs(eigenvalues).max()
+
+    # test that the updated weighting matrix is the pseudo-inverse of these covariances with negative eigenvalues
+    #   replaced with zeros
+    expected_W = scipy.linalg.pinvh(replace_negative_eigenvalues(S))
+    np.testing.assert_allclose(few_results.updated_W, expected_W, atol=1e-8 * np.abs(expected_W).max(), rtol=1e-6)
+
+    # test that parameter covariances are computed with the covariances that are not PSD, and that any negative
+    #   eigenvalues of the parameter covariances are replaced with zeros
+    G = few_results.moments_jacobian
+    W = few_results.W
+    bread = scipy.linalg.inv(G.T @ W @ G)
+    expected_covariances = replace_negative_eigenvalues(bread @ G.T @ W @ S @ W @ G @ bread)
+    np.testing.assert_allclose(few_results.parameter_covariances, expected_covariances, atol=1e-14, rtol=1e-8)
+
+    # clustering twice by the same IDs is the same as clustering once
+    once_results = solve(dimensions[0])
+    twice_results = solve(dimensions[0], dimensions[0])
+    for key in ['moments_covariances', 'updated_W', 'parameter_covariances']:
+        once = getattr(once_results, key)
+        twice = getattr(twice_results, key)
+        np.testing.assert_allclose(once, twice, atol=1e-14, rtol=1e-10, err_msg=key)
+
+    # each clustering dimension needs at least two clusters
+    with pytest.raises(ValueError, match="at least two distinct IDs"):
+        solve(dimensions[0], np.zeros(problem.N))
+
+    # for simple Logit problems, compare two-way clustered covariances with those from linearmodels, which supports
+    #   two-way clustering for 2SLS, including when moment covariances are not PSD, but doesn't replace negative
+    #   eigenvalues of parameter covariances
+    if problem.K2 == 0 and problem.K3 == 0 and problem.H == 0 and problem.epsilon_scale == 1:
+        import linearmodels
+        for columns in [dimensions[:2], few_dimensions]:
+            results1 = solve(*columns)
+            model = linearmodels.IV2SLS(
+                results1.delta,
+                exog=None,
+                endog=problem.products.X1,
+                instruments=problem.products.ZD,
+            )
+            clusters = np.column_stack(columns).astype(np.int64)
+            results2 = model.fit(cov_type='clustered', clusters=clusters, debiased=False)
+            covariances2 = replace_negative_eigenvalues(np.asarray(results2.cov))
+            np.testing.assert_allclose(results1.beta, np.c_[results2.params], atol=1e-10, rtol=1e-8)
+            np.testing.assert_allclose(
+                results1.parameter_covariances / problem.N, covariances2, atol=1e-14, rtol=1e-8
+            )
+            np.testing.assert_allclose(
+                results1.beta_se, np.c_[np.sqrt(covariances2.diagonal())], atol=1e-10, rtol=1e-8
+            )
 
 
 @pytest.mark.usefixtures('simulated_problem')

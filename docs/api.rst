@@ -372,6 +372,8 @@ When errors occur, they will either be displayed as warnings or raised as except
    exceptions.NonpositiveSyntheticCostsError
    exceptions.InvalidParameterCovariancesError
    exceptions.InvalidMomentCovariancesError
+   exceptions.ReducedRankWeightingMatrixError
+   exceptions.IndefiniteParameterCovariancesError
    exceptions.GenericNumericalError
    exceptions.DeltaNumericalError
    exceptions.CostsNumericalError
