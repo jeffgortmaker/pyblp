@@ -125,8 +125,10 @@ class ProblemResults(EconomyResults):
         are the stacked parameters. Standard errors are the square root of the diagonal of this matrix divided by
         :math:`N`. Parameter covariances are not estimated during the first step of two-step GMM.
     parameter_sensitivity : `ndarray`
-        Estimated local measure of the sensitivity of parameter estimates to moments :math:`\Psi` in
-        :eq:`covariances` from :ref:`references:Andrews, Gentzkow, and Shapiro (2017)`.
+        Estimated local measure of the sensitivity of parameter estimates to moments
+        :math:`-(\bar{G}'W\bar{G})^{-1}\bar{G}'W` from :ref:`references:Andrews, Gentzkow, and Shapiro (2017)`. With
+        covariance moments, it accounts for concentrated out parameters as described in
+        :ref:`background:Standard Errors`.
     theta : `ndarray`
         Estimated unfixed parameters, :math:`\hat{\theta}`, in the following order: :math:`\hat{\Sigma}`,
         :math:`\hat{\Pi}`, :math:`\hat{\rho}`, :math:`\hat{\phi}`, non-concentrated out elements from
