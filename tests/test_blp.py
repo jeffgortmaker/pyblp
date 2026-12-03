@@ -1162,6 +1162,54 @@ def test_surplus(simulated_problem: SimulatedProblemFixture) -> None:
     np.testing.assert_allclose(surpluses @ weights, surplus, atol=1e-14, rtol=0, verbose=True)
 
 
+@pytest.mark.parametrize('rho', [
+    pytest.param(0.5, id="moderate rho"),
+    pytest.param(0.99, id="rho near one"),
+])
+def test_nested_logit_closed_forms(rho: float) -> None:
+    """Test that nested logit shares, markups, and consumer surpluses match their closed forms, including when a
+    nesting parameter near one puts a whole nest far below the other in scaled utility.
+    """
+
+    # compute closed forms for single-product firms in a market with two nests
+    alpha = -1
+    prices = np.ones(4)
+    nesting_ids = np.array([0, 0, 1, 1])
+    xi = np.array([0, -1, -8, -9])
+    scaled_utilities = (alpha * prices + xi) / (1 - rho)
+    with np.errstate(under='ignore'):
+        inclusives = np.array([scipy.special.logsumexp(scaled_utilities[nesting_ids == h]) for h in range(2)])
+        conditionals = np.exp(scaled_utilities - inclusives[nesting_ids])
+    exp_weighted_inclusives = np.exp((1 - rho) * inclusives)
+    shares = conditionals * (exp_weighted_inclusives / (1 + exp_weighted_inclusives.sum()))[nesting_ids]
+    markups = -(1 - rho) / (alpha * (1 - rho * conditionals - (1 - rho) * shares))
+    surplus = np.log1p(exp_weighted_inclusives.sum()) / -alpha
+
+    # evaluate the problem at the true parameters, at which delta is solved for exactly
+    product_data = {
+        'market_ids': np.zeros(4),
+        'firm_ids': np.arange(4),
+        'nesting_ids': nesting_ids,
+        'prices': prices,
+        'shares': shares,
+        'demand_instruments0': np.arange(4),
+    }
+    problem = Problem(Formulation('0 + prices'), product_data)
+    results = problem.solve(
+        beta=alpha,
+        beta_bounds=([alpha], [alpha]),
+        rho=rho,
+        rho_bounds=(rho, rho),
+        method='1s',
+        optimization=Optimization('return'),
+    )
+
+    # test that the results match the closed forms
+    np.testing.assert_allclose(results.compute_shares().flatten(), shares, atol=0, rtol=1e-10)
+    np.testing.assert_allclose(results.compute_markups().flatten(), markups, atol=0, rtol=1e-10)
+    np.testing.assert_allclose(results.compute_consumer_surpluses().item(), surplus, atol=0, rtol=1e-10)
+
+
 @pytest.mark.usefixtures('simulated_problem')
 def test_demand_jacobian(simulated_problem: SimulatedProblemFixture) -> None:
     """Use central finite differences to test that analytic values in the Jacobian of shares with respect to prices are

@@ -381,7 +381,8 @@ class Market(Container):
         if self.K2 == 0:
             mu = 0
 
-        # compute exponentiated utilities, optionally re-scaling the logit expression
+        # compute exponentiated utilities, optionally re-scaling the logit expression by the maximum utility for each
+        #   agent or, with nesting, by the maximum utility in each group for each agent
         utilities = delta + mu
         if self.H > 0:
             utilities /= 1 - self.rho
@@ -390,25 +391,15 @@ class Market(Container):
             assert self.H == 0
             utilities /= self.epsilon_scale
 
-        if safe:
+        utility_reduction = group_reduction = 0
+        if safe and self.H == 0:
             utility_reduction = np.clip(utilities.max(axis=0, keepdims=True), 0, None)
             utilities -= utility_reduction
+        elif safe:
+            group_reduction = self.groups.max(utilities)
+            utilities -= self.groups.expand(group_reduction)
 
         exp_utilities = np.exp(utilities)
-
-        # compute any components used to re-scale the logit expression
-        scale = scale_weights = 1
-        if safe:
-            if self.H == 0:
-                scale = np.exp(-utility_reduction)
-            else:
-                scale = np.exp(-utility_reduction * (1 - self.group_rho))
-                if self.rho_size > 1:
-                    scale_weights = np.exp(-utility_reduction[None] * (self.group_rho.T - self.group_rho)[..., None])
-
-        # optionally eliminate the outside option from the choice set
-        if eliminate_outside:
-            scale = 0
 
         # optionally adjust for agent-specific product availability
         if availability is None and self.agents.availability.size > 0:
@@ -424,19 +415,29 @@ class Market(Container):
         if eliminate_product_id is not None:
             exp_utilities[self.products.product_ids[:, product_ids_index] == eliminate_product_id] = 0
 
-        # compute standard probabilities
+        # compute standard probabilities, optionally eliminating the outside option from the choice set
         if self.H == 0:
+            scale = 0 if eliminate_outside else np.exp(-utility_reduction)
             probabilities = exp_utilities / (scale + exp_utilities.sum(axis=0, keepdims=True))
             return probabilities, None
 
-        # compute nested probabilities
+        # compute weighted inclusive values, adding back any reduction in each group's utilities
         exp_inclusives = self.groups.sum(exp_utilities)
         with np.errstate(divide='ignore', invalid='ignore'):
-            exp_weighted_inclusives = np.exp(np.log(exp_inclusives) * (1 - self.group_rho))
+            weighted_inclusives = (np.log(exp_inclusives) + group_reduction) * (1 - self.group_rho)
             conditionals = exp_utilities / self.groups.expand(exp_inclusives)
-        exp_weighted_inclusives[~np.isfinite(exp_weighted_inclusives)] = 0
         conditionals[~np.isfinite(conditionals)] = 0
-        marginals = exp_weighted_inclusives / (scale + (scale_weights * exp_weighted_inclusives[None]).sum(axis=1))
+
+        # compute nested probabilities, optionally re-scaling the marginal expression by the maximum weighted inclusive
+        #   value for each agent and eliminating the outside option from the choice set
+        inclusive_reduction = 0
+        if safe:
+            inclusive_reduction = np.clip(weighted_inclusives.max(axis=0, keepdims=True), 0, None)
+        with np.errstate(invalid='ignore'):
+            exp_weighted_inclusives = np.exp(weighted_inclusives - inclusive_reduction)
+        exp_weighted_inclusives[~np.isfinite(exp_weighted_inclusives)] = 0
+        scale = 0 if eliminate_outside else np.exp(-inclusive_reduction)
+        marginals = exp_weighted_inclusives / (scale + exp_weighted_inclusives.sum(axis=0, keepdims=True))
         probabilities = conditionals * self.groups.expand(marginals)
 
         return probabilities, conditionals
@@ -668,16 +669,23 @@ class Market(Container):
         capital_delta = capital_delta.T
         capital_delta *= ownership
 
+        # scale each row by its diagonal element, which is proportional to the product's share, so that products with
+        #   tiny shares do not make the system appear singular
+        row_scales = np.abs(capital_delta.diagonal())
+        row_scales[row_scales == 0] = 1
+        scaled_capital_delta = capital_delta / row_scales[:, None]
+
         # use solve if not keeping the inverse of capital delta
         if not keep_capital_delta_inverse:
             capital_delta_inverse = None
-            eta, replacement = approximately_solve(capital_delta, self.products.shares)
+            eta, replacement = approximately_solve(scaled_capital_delta, self.products.shares / row_scales[:, None])
             if replacement:
                 errors.append(exceptions.IntraFirmJacobianInversionError(capital_delta, replacement))
         else:
-            capital_delta_inverse, replacement = approximately_invert(capital_delta)
+            scaled_capital_delta_inverse, replacement = approximately_invert(scaled_capital_delta)
             if replacement:
                 errors.append(exceptions.IntraFirmJacobianInversionError(capital_delta, replacement))
+            capital_delta_inverse = scaled_capital_delta_inverse / row_scales[None]
             eta = capital_delta_inverse @ self.products.shares
 
         return eta, capital_delta_inverse, errors

@@ -166,7 +166,6 @@ def approximately_invert(x: Array) -> Tuple[Array, Optional[str]]:
                 with warnings.catch_warnings():
                     warnings.filterwarnings('error')
                     inverted = invert(x)
-                replacement = None
                 break
             except ValueError:
                 replacement = "null values"
