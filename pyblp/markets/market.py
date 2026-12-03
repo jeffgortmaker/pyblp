@@ -1394,7 +1394,15 @@ class Market(Container):
         errors: List[Error] = []
         shares_by_xi_jacobian = self.compute_shares_by_xi_jacobian(probabilities, conditionals)
         shares_by_theta_jacobian = self.compute_shares_by_theta_jacobian(probabilities_tangent_mapping)
-        xi_by_theta_jacobian, replacement = approximately_solve(shares_by_xi_jacobian, -shares_by_theta_jacobian)
+
+        # scale each row by its diagonal element, which is proportional to the product's share, so that products with
+        #   tiny shares do not make the system appear singular
+        row_scales = np.abs(shares_by_xi_jacobian.diagonal())
+        row_scales[row_scales == 0] = 1
+        xi_by_theta_jacobian, replacement = approximately_solve(
+            shares_by_xi_jacobian / row_scales[:, None],
+            -shares_by_theta_jacobian / row_scales[:, None],
+        )
         if replacement:
             errors.append(exceptions.SharesByXiJacobianInversionError(shares_by_xi_jacobian, replacement))
         return xi_by_theta_jacobian, errors
