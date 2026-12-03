@@ -230,6 +230,8 @@ If the weighting matrix was chosen such that :math:`W = S^{-1}`, this simplifies
 
 Standard errors extracted from this simpler expression are called unadjusted.
 
+Covariance moments depend on concentrated out elements of :math:`\beta` and :math:`\gamma` through :math:`\xi` and :math:`\omega`. With them, the covariance matrix accounts for these parameters being concentrated out with the demand- and supply-side moments alone, which in over-identified problems makes it differ from :eq:`covariances`.
+
 
 Fixed Effects
 -------------

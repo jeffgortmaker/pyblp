@@ -1368,6 +1368,10 @@ class ProblemEconomy(Economy):
         #   orthogonality conditions makes this unnecessary, which cuts down significantly on additional computation)
         convert_jacobians = self.MC > 0 and (compute_gradient or finite_differences) and parameters.P > 0
 
+        # keep the Jacobians that hold linear parameters fixed, which are used to compute standard errors
+        xi_by_theta_jacobian = xi_jacobian
+        omega_by_theta_jacobian = omega_jacobian
+
         # absorb any fixed effects
         if self._absorb_demand_ids is not None:
             iv_delta, demand_absorption_errors = self._absorb_demand_ids(iv_delta)
@@ -1657,8 +1661,8 @@ class ProblemEconomy(Economy):
             delta,
             tilde_costs,
             micro,
-            xi_jacobian,
-            omega_jacobian,
+            xi_by_theta_jacobian,
+            omega_by_theta_jacobian,
             micro_jacobian,
             micro_covariances,
             micro_values,

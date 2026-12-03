@@ -23,6 +23,7 @@ from pyblp import (
     Problem,
     ProblemResults,
     Simulation,
+    build_id_data,
     build_ownership,
     data_to_dict,
     parallel,
@@ -439,6 +440,63 @@ def test_concentration(simulated_problem: SimulatedProblemFixture) -> None:
     # verify that we get the same linear estimates
     for key in ['beta', 'gamma']:
         np.testing.assert_allclose(getattr(problem_results, key), getattr(updated_results, key), atol=0, rtol=0.01)
+
+
+def test_covariance_sensitivity() -> None:
+    """Test that the sensitivity of all estimates to moments, including concentrated out linear parameters, predicts
+    how the estimates respond to a change in the mean of covariance moments.
+    """
+
+    # simulate logit data with uncorrelated demand and cost shocks
+    id_data = build_id_data(T=100, J=10, F=5)
+    state = np.random.RandomState(0)
+    xi, omega = state.normal(size=(2, id_data.size))
+    x, z, w = state.uniform(size=(3, id_data.size))
+    formulations = (Formulation('1 + prices + x'), None, Formulation('0 + x + z'))
+    simulation = Simulation(
+        formulations,
+        {'market_ids': id_data.market_ids, 'firm_ids': id_data.firm_ids, 'x': x, 'z': z},
+        beta=[1, -2, 2],
+        gamma=[1, 4],
+        xi=xi,
+        omega=omega,
+        costs_type='linear',
+    )
+    simulation_results = simulation.replace_endogenous()
+
+    # the covariance restrictions and one excluded demand instrument over-identify the price parameter, which is
+    #   optimized, while the other linear parameters are concentrated out
+    product_data = update_matrices(simulation_results.product_data, {
+        'demand_instruments': (np.c_[w], pyblp.options.dtype),
+        'covariance_instruments': (np.c_[np.ones(id_data.size), x], pyblp.options.dtype),
+    })
+    problem = Problem(formulations, product_data)
+    solve_options: Options = {
+        'beta': [None, -1, None],
+        'beta_bounds': ([-np.inf, -10, -np.inf], [np.inf, -0.1, np.inf]),
+        'optimization': Optimization('l-bfgs-b', {'gtol': 1e-12}),
+    }
+    results = problem.solve(method='2s', **solve_options)
+
+    # re-solve the problem with slightly different covariance moment means, starting at the estimates
+    change = 1e-4
+    estimates = []
+    for covariance_moments_mean in [-change, change]:
+        updated_solve_options = copy.deepcopy(solve_options)
+        updated_solve_options.update({
+            'beta': [None, results.beta[1, 0], None],
+            'W': results.W,
+            'method': '1s',
+            'covariance_moments_mean': covariance_moments_mean,
+        })
+        estimates.append(problem.solve(**updated_solve_options).parameters)
+
+    # changing the mean shifts each covariance moment by the negative mean of its instrument
+    covariance_moments = slice(problem.MD + problem.MS, problem.MD + problem.MS + problem.MC)
+    moments_change = -problem.products.ZC.mean(axis=0)
+    expected = results.parameter_sensitivity[:, covariance_moments] @ np.c_[moments_change]
+    actual = (estimates[1] - estimates[0]) / (2 * change)
+    np.testing.assert_allclose(actual, expected, atol=0, rtol=1e-3)
 
 
 @pytest.mark.usefixtures('simulated_problem')
@@ -2369,10 +2427,8 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
 
     # test that parameter covariances are computed with the covariances that are not PSD, and that any negative
     #   eigenvalues of the parameter covariances are replaced with zeros
-    G = few_results.moments_jacobian
-    W = few_results.W
-    bread = scipy.linalg.inv(G.T @ W @ G)
-    expected_covariances = replace_negative_eigenvalues(bread @ G.T @ W @ S @ W @ G @ bread)
+    sensitivity = few_results.parameter_sensitivity
+    expected_covariances = replace_negative_eigenvalues(sensitivity @ S @ sensitivity.T)
     np.testing.assert_allclose(few_results.parameter_covariances, expected_covariances, atol=1e-14, rtol=1e-8)
 
     # clustering twice by the same IDs is the same as clustering once

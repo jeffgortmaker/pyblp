@@ -160,20 +160,46 @@ def replace_negative_eigenvalues(x: Array) -> Tuple[Array, int]:
     return np.c_[y + y.T] / 2, replaced
 
 
-def compute_gmm_parameter_covariances(W: Array, S: Array, mean_G: Array, se_type: str) -> Tuple[Array, List[Error]]:
-    """Estimate GMM parameter covariances."""
+def compute_gmm_parameter_sensitivity(W: Array, mean_G: Array, P: int, ML: int) -> Tuple[Array, List[Error]]:
+    """Compute the sensitivity of GMM parameter estimates to moments. The first P columns of the Jacobian are for
+    optimized parameters, and the others are for linear parameters that are concentrated out with GMM on the first ML
+    moments.
+    """
     errors: List[Error] = []
+    M = mean_G.shape[0]
+    theta_G = mean_G[:, :P]
+    linear_G = mean_G[:, P:]
 
-    # attempt to compute the covariance matrix
-    covariances_inverse = mean_G.T @ W @ mean_G
+    # attempt to compute how concentrated out parameters respond to optimized parameters and moments
+    linear_W = W[:ML, :ML]
+    linear_covariances_inverse = linear_G[:ML].T @ linear_W @ linear_G[:ML]
+    linear_covariances, linear_replacement = approximately_invert(linear_covariances_inverse)
+    if linear_replacement:
+        errors.append(exceptions.LinearParameterCovariancesInversionError(
+            linear_covariances_inverse, linear_replacement
+        ))
+    concentration = linear_covariances @ linear_G[:ML].T @ linear_W
+    theta_response = -concentration @ theta_G[:ML]
+    moments_response = -np.c_[concentration, np.zeros((concentration.shape[0], M - ML), concentration.dtype)]
+
+    # attempt to compute the sensitivity of optimized parameters from the Jacobian along the concentrated path
+    path_G = theta_G + linear_G @ theta_response
+    covariances_inverse = path_G.T @ W @ path_G
     covariances, replacement = approximately_invert(covariances_inverse)
     if replacement:
         errors.append(exceptions.GMMParameterCovariancesInversionError(covariances_inverse, replacement))
+    theta_sensitivity = -covariances @ path_G.T @ W @ (np.eye(M) + linear_G @ moments_response)
 
-    # compute the robust covariance matrix
-    if se_type != 'unadjusted':
-        with np.errstate(invalid='ignore'):
-            covariances = covariances @ mean_G.T @ W @ S @ W @ mean_G @ covariances
+    # stack the sensitivities
+    sensitivity = np.r_[theta_sensitivity, moments_response + theta_response @ theta_sensitivity]
+    return sensitivity, errors
+
+
+def compute_gmm_parameter_covariances(sensitivity: Array, S: Array, se_type: str) -> Tuple[Array, List[Error]]:
+    """Estimate GMM parameter covariances."""
+    errors: List[Error] = []
+    with np.errstate(invalid='ignore'):
+        covariances = sensitivity @ S @ sensitivity.T
 
     # enforce shape and symmetry
     covariances = np.c_[covariances + covariances.T] / 2
@@ -186,21 +212,6 @@ def compute_gmm_parameter_covariances(W: Array, S: Array, mean_G: Array, se_type
             errors.append(exceptions.IndefiniteParameterCovariancesError(replaced, covariances.shape[0]))
 
     return covariances, errors
-
-
-def compute_gmm_parameter_sensitivity(W: Array, mean_G: Array) -> Tuple[Array, List[Error]]:
-    """Compute the sensitivity measure of Andrews, Gentzkow, and Shapiro (2017)."""
-    errors: List[Error] = []
-
-    # attempt to compute the covariance matrix
-    covariances_inverse = mean_G.T @ W @ mean_G
-    covariances, replacement = approximately_invert(covariances_inverse)
-    if replacement:
-        errors.append(exceptions.GMMParameterCovariancesInversionError(covariances_inverse, replacement))
-
-    # compute the sensitivity measure
-    sensitivity = -covariances @ mean_G.T @ W
-    return sensitivity, errors
 
 
 def compute_gmm_error_covariance(u1: Array, u2: Array) -> Array:

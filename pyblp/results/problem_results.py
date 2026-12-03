@@ -126,7 +126,9 @@ class ProblemResults(EconomyResults):
         :math:`N`. Parameter covariances are not estimated during the first step of two-step GMM.
     parameter_sensitivity : `ndarray`
         Estimated local measure of the sensitivity of parameter estimates to moments
-        :math:`-(\bar{G}'W\bar{G})^{-1}\bar{G}'W` from :ref:`references:Andrews, Gentzkow, and Shapiro (2017)`.
+        :math:`-(\bar{G}'W\bar{G})^{-1}\bar{G}'W` from :ref:`references:Andrews, Gentzkow, and Shapiro (2017)`. With
+        covariance moments, it accounts for concentrated out parameters as described in
+        :ref:`background:Standard Errors`.
     theta : `ndarray`
         Estimated unfixed parameters, :math:`\hat{\theta}`, in the following order: :math:`\hat{\Sigma}`,
         :math:`\hat{\Pi}`, :math:`\hat{\rho}`, :math:`\hat{\phi}`, non-concentrated out elements from
@@ -552,17 +554,26 @@ class ProblemResults(EconomyResults):
                 W_for_covariances, W_for_covariances_errors = compute_gmm_weights(self.moments_covariances)
                 self._errors.extend(W_for_covariances_errors)
 
-            # compute parameter covariances
-            self.parameter_covariances, se_errors = compute_gmm_parameter_covariances(
-                W_for_covariances, self.moments_covariances, self.moments_jacobian, se_type
-            )
-            self._errors.extend(se_errors)
-
-            # compute the sensitivity of parameter estimates to moments
+            # compute the sensitivity of parameter estimates to moments, accounting for any linear parameters that are
+            #   concentrated out with the demand- and supply-side moments
             self.parameter_sensitivity, sensitivity_errors = compute_gmm_parameter_sensitivity(
-                W_for_covariances, self.moments_jacobian
+                W_for_covariances, self.moments_jacobian, self._parameters.P, self.problem.MD + self.problem.MS
             )
             self._errors.extend(sensitivity_errors)
+
+            # unadjusted covariances after the first step treat the weighting matrix as the inverse of the moment
+            #   covariances
+            S_for_covariances = self.moments_covariances
+            if se_type == 'unadjusted' and self.step > 1:
+                S_for_covariances, replacement = approximately_invert(W_for_covariances)
+                if replacement:
+                    self._errors.append(exceptions.GMMMomentCovariancesInversionError(W_for_covariances, replacement))
+
+            # compute parameter covariances
+            self.parameter_covariances, se_errors = compute_gmm_parameter_covariances(
+                self.parameter_sensitivity, S_for_covariances, se_type
+            )
+            self._errors.extend(se_errors)
 
             # use the delta method to compute covariances for the parameters in sigma squared
             theta_covariances = self.parameter_covariances[:self._parameters.P, :self._parameters.P]
@@ -677,8 +688,17 @@ class ProblemResults(EconomyResults):
                     self.phi[1, 0],
                 ))
         if self.problem.MC > 0:
+            # covariance moments depend on xi and omega themselves, so their Jacobians need any fixed effects absorbed
+            covariance_xi_jacobian = self.xi_by_theta_jacobian
+            covariance_omega_jacobian = self.omega_by_theta_jacobian
+            if self.problem._absorb_demand_ids is not None:
+                covariance_xi_jacobian, demand_errors = self.problem._absorb_demand_ids(covariance_xi_jacobian)
+                self._errors.extend(demand_errors)
+            if self.problem._absorb_supply_ids is not None:
+                covariance_omega_jacobian, supply_errors = self.problem._absorb_supply_ids(covariance_omega_jacobian)
+                self._errors.extend(supply_errors)
             jacobian_list.append(np.c_[
-                self.xi_by_theta_jacobian * self.omega + self.xi * self.omega_by_theta_jacobian,
+                covariance_xi_jacobian * self.omega + self.xi * covariance_omega_jacobian,
                 -self.problem.products.X1[:, self._parameters.eliminated_beta_index.flat] * self.omega,
                 self.xi * -self.problem.products.X3[:, self._parameters.eliminated_gamma_index.flat],
             ])
