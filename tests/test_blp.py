@@ -1167,8 +1167,9 @@ def test_surplus(simulated_problem: SimulatedProblemFixture) -> None:
     pytest.param(0.99, id="rho near one"),
 ])
 def test_nested_logit_closed_forms(rho: float) -> None:
-    """Test that nested logit shares, markups, and consumer surpluses match their closed forms, including when a
-    nesting parameter near one puts a whole nest far below the other in scaled utility.
+    """Test that nested logit shares, markups, consumer surpluses, and the Jacobian of xi with respect to the nesting
+    parameter match their closed forms, including when a nesting parameter near one puts a whole nest far below the
+    other in scaled utility and gives some products tiny shares.
     """
 
     # compute closed forms for single-product firms in a market with two nests
@@ -1184,6 +1185,7 @@ def test_nested_logit_closed_forms(rho: float) -> None:
     shares = conditionals * (exp_weighted_inclusives / (1 + exp_weighted_inclusives.sum()))[nesting_ids]
     markups = -(1 - rho) / (alpha * (1 - rho * conditionals - (1 - rho) * shares))
     surplus = np.log1p(exp_weighted_inclusives.sum()) / -alpha
+    xi_by_rho_jacobian = inclusives[nesting_ids] - scaled_utilities
 
     # evaluate the problem at the true parameters, at which delta is solved for exactly
     product_data = {
@@ -1193,13 +1195,13 @@ def test_nested_logit_closed_forms(rho: float) -> None:
         'prices': prices,
         'shares': shares,
         'demand_instruments0': np.arange(4),
+        'demand_instruments1': np.arange(4)**2,
     }
     problem = Problem(Formulation('0 + prices'), product_data)
     results = problem.solve(
         beta=alpha,
         beta_bounds=([alpha], [alpha]),
         rho=rho,
-        rho_bounds=(rho, rho),
         method='1s',
         optimization=Optimization('return'),
     )
@@ -1208,6 +1210,7 @@ def test_nested_logit_closed_forms(rho: float) -> None:
     np.testing.assert_allclose(results.compute_shares().flatten(), shares, atol=0, rtol=1e-10)
     np.testing.assert_allclose(results.compute_markups().flatten(), markups, atol=0, rtol=1e-10)
     np.testing.assert_allclose(results.compute_consumer_surpluses().item(), surplus, atol=0, rtol=1e-10)
+    np.testing.assert_allclose(results.xi_by_theta_jacobian[:, 0], xi_by_rho_jacobian, atol=1e-10, rtol=1e-10)
 
 
 @pytest.mark.usefixtures('simulated_problem')
