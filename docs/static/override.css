@@ -4,11 +4,11 @@
         margin-left: 5px;
         float: right;
     }
-    .math .headerlink {
+    .rst-content .math .eqno .headerlink {
         display: none;
         visibility: hidden;
     }
-    .math:hover .headerlink {
+    .rst-content .math:hover .eqno .headerlink {
         display: inline-block;
         visibility: visible;
         margin-right: -0.7em;
@@ -55,4 +55,75 @@ code.download {
 .genindextable li {
     padding-right: 0.5em;
     padding-bottom: 0.5em;
+}
+
+/* lay out field lists as blocks with boxed labels */
+html.writer-html5 .rst-content dl.field-list {
+    display: block;
+}
+html.writer-html5 .rst-content dl.field-list > dt {
+    display: table;
+    margin: 6px 0;
+    padding: 6px;
+    border-left: 3px solid #ccc;
+    background: #f0f0f0;
+    color: #555;
+    font-size: 90%;
+    line-height: normal;
+}
+html.writer-html5 .rst-content dl.field-list > dt:first-child {
+    margin-top: 0;
+}
+html.writer-html5 .rst-content dl.field-list > dd {
+    margin: 0 0 12px 24px;
+}
+html.writer-html5 .rst-content dl.field-list > dt .colon {
+    display: none;
+}
+
+/* separate paragraphs in field lists and do not mark their list items */
+.rst-content dl.field-list ul,
+.rst-content dl.field-list ul li {
+    list-style: none;
+    margin-left: 0;
+}
+.rst-content dl.field-list ul,
+.rst-content dl.field-list ul li > p,
+.rst-content dl.field-list ul li .admonition > p,
+.rst-content dl.field-list dd > p {
+    margin-bottom: 12px !important;
+}
+.rst-content dl.field-list ul li > blockquote,
+.rst-content dl.field-list ul li > div {
+    margin-bottom: 24px !important;
+}
+
+/* do not wrap inline code */
+.rst-content code.literal {
+    white-space: nowrap;
+}
+
+/* match the size of table text to the size of other text */
+html.writer-html5 .rst-content table.docutils td > p,
+html.writer-html5 .rst-content table.docutils th > p {
+    font-size: 1rem;
+    line-height: 18px;
+}
+
+/* separate notebook cells from the text that follows them */
+.rst-content .nbinput.nblast.container,
+.rst-content .nboutput.nblast.container {
+    margin-bottom: 19px;
+}
+.rst-content .nblast.container + .nbinput.container {
+    margin-top: -19px;
+}
+
+/* fill the page with each summary table and keep each of its signatures on one line */
+.rst-content table.autosummary {
+    width: 100%;
+}
+.rst-content table.autosummary td:first-child {
+    width: 10%;
+    white-space: nowrap;
 }
