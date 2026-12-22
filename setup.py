@@ -30,7 +30,7 @@ setup(
             'sphinx-rtd-theme==0.4.3',
             'nbsphinx==0.5.0',
             'jinja2~=2.11',
-            'docutils==0.17',
+            'docutils==0.23.1',
             'sphinxcontrib-googleanalytics==0.4',
         ],
     },
