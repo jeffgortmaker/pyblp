@@ -42,6 +42,7 @@ code.download {
     color: black !important;
     font-weight: normal !important;
     background: #F8F8F8 !important;
+    white-space: nowrap !important;
 }
 .xref {
     font-weight: bold !important;
@@ -75,9 +76,9 @@ html.writer-html5 .rst-content dl.field-list > dt:first-child {
     margin-top: 0;
 }
 html.writer-html5 .rst-content dl.field-list > dd {
-    margin: 0 0 12px 24px;
+    margin-bottom: 12px;
 }
-html.writer-html5 .rst-content dl.field-list > dt .colon {
+.rst-content dl.field-list .colon {
     display: none;
 }
 
@@ -95,12 +96,7 @@ html.writer-html5 .rst-content dl.field-list > dt .colon {
 }
 .rst-content dl.field-list ul li > blockquote,
 .rst-content dl.field-list ul li > div {
-    margin-bottom: 24px !important;
-}
-
-/* do not wrap inline code */
-.rst-content code.literal {
-    white-space: nowrap;
+    margin-bottom: 24px;
 }
 
 /* match the size of table text to the size of other text */
@@ -111,19 +107,14 @@ html.writer-html5 .rst-content table.docutils th > p {
 }
 
 /* separate notebook cells from the text that follows them */
-.rst-content .nbinput.nblast.container,
-.rst-content .nboutput.nblast.container {
+.rst-content .nblast.container {
     margin-bottom: 19px;
 }
 .rst-content .nblast.container + .nbinput.container {
     margin-top: -19px;
 }
 
-/* fill the page with each summary table and keep each of its signatures on one line */
-.rst-content table.autosummary {
-    width: 100%;
-}
+/* keep each signature in a summary table on one line */
 .rst-content table.autosummary td:first-child {
-    width: 10%;
     white-space: nowrap;
 }
