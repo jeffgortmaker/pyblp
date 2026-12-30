@@ -198,14 +198,7 @@ With :math:`\ell = 1, 2, \dotsc, L` dimensions of clustering, clustered covarian
 .. math:: S = \sum_{\emptyset \neq R \subseteq \{1, \dotsc, L\}} (-1)^{|R| + 1} S_R,
    :label: multiway_clustered_S
 
-where :math:`S_R` is defined by :eq:`clustered_S` with clusters that are intersections of clusters in each dimension in :math:`R`. For example, with two dimensions, :math:`S = S_{\{1\}} + S_{\{2\}} - S_{\{1, 2\}}`. Unlike :eq:`clustered_S`, this matrix need not be positive semidefinite (PSD). If it is not, when updating the weighting matrix, negative eigenvalues are replaced with zeros and instead of :eq:`W`,
-
-.. math:: W = Q^{-1} \left[(Q^{-1} S Q^{-1})_+\right]^+ Q^{-1}, \quad Q^2 = \text{diag}\left(\sum_{\emptyset \neq R \subseteq \{1, \dotsc, L\}} S_R\right),
-   :label: multiway_clustered_W
-
-where :math:`(\cdot)_+` replaces the negative eigenvalues of a symmetric matrix with zeros, :math:`(\cdot)^+` is the Moore-Penrose pseudo-inverse, and :math:`\text{diag}(\cdot)` keeps only the diagonal of a matrix. Dividing by :math:`Q` keeps the replacement from depending on the units in which moments are measured. Its square is the diagonal of the sum of all :math:`S_R` because the diagonal of :math:`S` can be negative or arbitrarily close to zero.
-
-Standard errors are still computed with :math:`S` in :eq:`multiway_clustered_S`. If the resulting parameter covariances in :eq:`covariances` are not PSD, their negative eigenvalues are replaced with zeros, as suggested by :ref:`references:Cameron, Gelbach, and Miller (2011)`. This is also done after dividing by the square roots of the diagonal of the parameter covariances computed with the sum of all :math:`S_R` instead of :math:`S`.
+where :math:`S_R` is defined by :eq:`clustered_S` with clusters that are intersections of clusters in each dimension in :math:`R`. For example, with two dimensions, :math:`S = S_{\{1\}} + S_{\{2\}} - S_{\{1, 2\}}`. Unlike :eq:`clustered_S`, this matrix need not be positive semidefinite (PSD). If it is not, when updating the weighting matrix, its negative eigenvalues are replaced with zeros and :math:`W` is a pseudo-inverse of this reduced-rank matrix instead of :eq:`W`. Standard errors are still computed with :math:`S` in :eq:`multiway_clustered_S`. If the resulting parameter covariances in :eq:`covariances` are not PSD, their negative eigenvalues are replaced with zeros, as suggested by :ref:`references:Cameron, Gelbach, and Miller (2011)`. Eigenvalues are replaced after scaling by standard deviations so that this does not depend on units of measurement.
 
 For unadjusted weighting matrices,
 
