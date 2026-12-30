@@ -61,8 +61,7 @@ class InvalidMomentCovariancesError(Error):
 
 class ReducedRankWeightingMatrixError(Error):
     """Multi-way clustered covariances of GMM moments were not positive semidefinite, so the updated weighting matrix
-    has reduced rank. It is the Moore-Penrose pseudo-inverse of the covariance matrix with negative eigenvalues replaced
-    with zeros.
+    has reduced rank. It is a pseudo-inverse of the covariance matrix with negative eigenvalues replaced with zeros.
 
     This is more likely when there are only a few clusters in a dimension.
 

@@ -1,7 +1,7 @@
 """Standard statistical routines."""
 
 import itertools
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import scipy.linalg
@@ -68,20 +68,19 @@ class IV(object):
         return parameters, residuals_list, jacobian_list
 
 
-def compute_gmm_weights(S: Array, clustered: bool = False) -> Tuple[Array, List[Error]]:
+def compute_gmm_weights(S: Array, summed_S: Optional[Array] = None) -> Tuple[Array, List[Error]]:
     """Compute a GMM weighting matrix. Since multi-way clustered moment covariances need not be PSD, if clustered ones
-    are not, their negative eigenvalues are replaced with zeros and the weighting matrix is the pseudo-inverse of this
-    reduced-rank matrix.
+    are not, their negative eigenvalues are replaced with zeros and the weighting matrix is a pseudo-inverse of this
+    reduced-rank matrix. Clustered covariances are accompanied by the sum of their terms.
     """
     errors: List[Error] = []
 
-    # use the pseudo-inverse of clustered covariances with negative eigenvalues replaced with zeros
-    if clustered:
-        replaced_S, replaced = replace_negative_eigenvalues(S)
+    # use a pseudo-inverse of clustered covariances with negative eigenvalues replaced with zeros
+    if summed_S is not None:
+        _, W, replaced = replace_negative_eigenvalues(S, summed_S)
         if replaced > 0:
             errors.append(exceptions.ReducedRankWeightingMatrixError(replaced, S.shape[0]))
-            W = scipy.linalg.pinvh(replaced_S)
-            return np.c_[W + W.T] / 2, errors
+            return W, errors
 
     # invert the matrix and handle any errors
     W, replacement = approximately_invert(S)
@@ -100,8 +99,10 @@ def compute_gmm_moment_covariances(
     covariance_type: str,
     clustering_ids: Array,
     center_moments: bool,
-) -> Array:
-    """Compute covariances between moments."""
+) -> Tuple[Array, Array]:
+    """Compute covariances between moments. Also compute the sum of the terms that are combined for multi-way
+    clustering, which is otherwise the same matrix.
+    """
 
     # count dimensions
     N = u_list[0].shape[0]
@@ -110,22 +111,23 @@ def compute_gmm_moment_covariances(
     if covariance_type == 'unadjusted':
         pairs = list(zip(u_list, Z_list))
         S = np.block([[compute_gmm_error_covariance(u1, u2) * (Z1.T @ Z2) for u2, Z2 in pairs] for u1, Z1 in pairs]) / N
+        summed_S = S
     else:
         g = compute_gmm_moments(u_list, Z_list)
         if center_moments:
             g -= g.mean(axis=0)
         if covariance_type == 'clustered':
-            S = compute_clustered_moment_covariances(g, clustering_ids)
+            S, summed_S = compute_clustered_moment_covariances(g, clustering_ids)
         else:
-            S = g.T @ g / N
+            S = summed_S = g.T @ g / N
 
     # enforce shape and symmetry
-    return np.c_[S + S.T] / 2
+    return np.c_[S + S.T] / 2, np.c_[summed_S + summed_S.T] / 2
 
 
-def compute_clustered_moment_covariances(g: Array, clustering_ids: Array) -> Array:
+def compute_clustered_moment_covariances(g: Array, clustering_ids: Array) -> Tuple[Array, Array]:
     """Compute clustered covariances between moments, which are multi-way clustered if there are multiple columns of
-    clustering IDs.
+    clustering IDs. Also compute the sum of the one-way clustered covariances that they combine.
     """
 
     # count dimensions
@@ -136,28 +138,44 @@ def compute_clustered_moment_covariances(g: Array, clustering_ids: Array) -> Arr
     #   inclusion-exclusion formula of Cameron, Gelbach, and Miller (2011), adding subsets with an odd number of
     #   dimensions and subtracting the others (with one dimension, these are just the one-way clustered covariances)
     S = np.zeros((g.shape[1], g.shape[1]), g.dtype)
+    summed_S = np.zeros_like(S)
     for size in range(1, L + 1):
         for subset in itertools.combinations(range(L), size):
             g_subset = Groups(interact_ids(*(clustering_ids[:, dimension] for dimension in subset))).sum(g)
-            S += (-1)**(size + 1) * (g_subset.T @ g_subset)
-    return S / N
+            S_subset = g_subset.T @ g_subset
+            S += (-1)**(size + 1) * S_subset
+            summed_S += S_subset
+    return S / N, summed_S / N
 
 
-def replace_negative_eigenvalues(x: Array) -> Tuple[Array, int]:
+def replace_negative_eigenvalues(x: Array, summed_x: Array) -> Tuple[Array, Array, int]:
     """Replace any negative eigenvalues of a symmetric matrix with zeros, which is what Cameron, Gelbach, and Miller
-    (2011) suggest for multi-way clustered covariance matrices that are not PSD. To ignore numerical error, negative
-    eigenvalues are counted only if they are larger in magnitude than a tolerance relative to the largest eigenvalue,
-    so the check does not depend on the scale of the matrix. If none are counted, the matrix is returned unchanged.
+    (2011) suggest for multi-way clustered covariance matrices that are not PSD. Also compute a pseudo-inverse of the
+    resulting matrix, and count the replaced eigenvalues. If there are none, the matrix is returned unchanged.
+
+    So that results do not depend on units of measurement, the matrix is first divided by standard deviations. These are
+    from the sum of the PSD terms that are added and subtracted to form the matrix because its own diagonal elements can
+    be negative or arbitrarily close to zero.
     """
-    if x.size == 0 or not np.isfinite(x).all():
-        return x, 0
-    eigenvalues, eigenvectors = scipy.linalg.eigh(x)
+    if x.size == 0 or not np.isfinite(x).all() or not np.isfinite(summed_x).all():
+        return x, np.full_like(x, np.nan), 0
+
+    # compute eigenvalues in units of standard deviations
+    variances = summed_x.diagonal()
+    scales = np.sqrt(np.where(variances > 0, variances, 1))
+    units = np.outer(scales, scales)
+    eigenvalues, eigenvectors = scipy.linalg.eigh(x / units)
+
+    # to ignore numerical error, treat eigenvalues as zero if they are smaller in magnitude than a tolerance relative to
+    #   the largest one, which may itself be negative
     tolerance = x.shape[0] * np.finfo(eigenvalues.dtype).eps * np.abs(eigenvalues).max()
     replaced = int((eigenvalues < -tolerance).sum())
-    if replaced == 0:
-        return x, 0
-    y = (eigenvectors * np.clip(eigenvalues, 0, None)) @ eigenvectors.T
-    return np.c_[y + y.T] / 2, replaced
+    positive = eigenvalues > tolerance
+    eigenvalues, eigenvectors = eigenvalues[positive], eigenvectors[:, positive]
+    inverse = ((eigenvectors / eigenvalues) @ eigenvectors.T) / units
+    if replaced > 0:
+        x = units * ((eigenvectors * eigenvalues) @ eigenvectors.T)
+    return np.c_[x + x.T] / 2, np.c_[inverse + inverse.T] / 2, replaced
 
 
 def compute_gmm_parameter_sensitivity(W: Array, mean_G: Array, P: int, ML: int) -> Tuple[Array, List[Error]]:
@@ -195,8 +213,10 @@ def compute_gmm_parameter_sensitivity(W: Array, mean_G: Array, P: int, ML: int) 
     return sensitivity, errors
 
 
-def compute_gmm_parameter_covariances(sensitivity: Array, S: Array, se_type: str) -> Tuple[Array, List[Error]]:
-    """Estimate GMM parameter covariances."""
+def compute_gmm_parameter_covariances(
+    sensitivity: Array, S: Array, summed_S: Optional[Array] = None
+) -> Tuple[Array, List[Error]]:
+    """Estimate GMM parameter covariances. Clustered moment covariances are accompanied by the sum of their terms."""
     errors: List[Error] = []
     with np.errstate(invalid='ignore'):
         covariances = sensitivity @ S @ sensitivity.T
@@ -206,8 +226,10 @@ def compute_gmm_parameter_covariances(sensitivity: Array, S: Array, se_type: str
 
     # since multi-way clustered moment covariances need not be PSD, neither do clustered parameter covariances, so if
     #   they are not, replace their negative eigenvalues with zeros, as suggested by Cameron, Gelbach, and Miller (2011)
-    if se_type == 'clustered':
-        covariances, replaced = replace_negative_eigenvalues(covariances)
+    if summed_S is not None:
+        with np.errstate(invalid='ignore'):
+            summed_covariances = sensitivity @ summed_S @ sensitivity.T
+        covariances, _, replaced = replace_negative_eigenvalues(covariances, summed_covariances)
         if replaced > 0:
             errors.append(exceptions.IndefiniteParameterCovariancesError(replaced, covariances.shape[0]))
 
