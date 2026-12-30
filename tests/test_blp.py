@@ -2400,9 +2400,9 @@ def test_logit(
 def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None:
     """Test that multi-way clustered moment covariances combine one-way clustered covariances according to the
     inclusion-exclusion formula of Cameron, Gelbach, and Miller (2011), that when they are not PSD, the updated
-    weighting matrix is the pseudo-inverse of these covariances with negative eigenvalues replaced with zeros and
-    negative eigenvalues of parameter covariances are replaced with zeros, and that two-way clustered Logit standard
-    errors are the same as those from the linearmodels package.
+    weighting matrix is a pseudo-inverse of these covariances with negative eigenvalues replaced with zeros, negative
+    eigenvalues of parameter covariances are replaced with zeros, and neither depends on the units of moments, and that
+    two-way clustered Logit standard errors are the same as those from the linearmodels package.
     """
     _, simulation_results, problem, solve_options, problem_results = simulated_problem
 
@@ -2426,24 +2426,27 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
         'se_type': 'clustered',
     })
 
-    def solve(*columns: Array) -> ProblemResults:
-        """Solve the problem with a column of clustering IDs for each clustering dimension."""
+    def solve(*columns: Array, **updates: Any) -> ProblemResults:
+        """Solve the problem with a column of clustering IDs for each clustering dimension. Optionally update product
+        data or the weighting matrix.
+        """
         clustering_data = {f'clustering_ids{i}': c for i, c in enumerate(columns)}
         new_problem = simulation_results.to_problem(
             problem.product_formulations,
-            {**product_data, **clustering_data},
+            {**product_data, **clustering_data, **{k: v for k, v in updates.items() if k != 'W'}},
             add_exogenous=False,
         )
-        return new_problem.solve(**updated_solve_options)
+        return new_problem.solve(**{**updated_solve_options, 'W': updates.get('W', problem_results.W)})
 
     def intersect(*columns: Array) -> Array:
         """Create IDs for clusters that are intersections of clusters in different dimensions."""
         return np.unique(np.c_[columns].astype(np.int64), axis=0, return_inverse=True)[1].flatten()
 
-    def replace_negative_eigenvalues(x: Array) -> Array:
-        """Replace any negative eigenvalues of a symmetric matrix with zeros."""
-        eigenvalues, eigenvectors = scipy.linalg.eigh(x)
-        return (eigenvectors * np.clip(eigenvalues, 0, None)) @ eigenvectors.T
+    def replace_negative_eigenvalues(x: Array, variances: Array) -> Array:
+        """Replace any negative eigenvalues of a symmetric matrix, after dividing by standard deviations, with zeros."""
+        units = np.sqrt(np.outer(variances, variances))
+        eigenvalues, eigenvectors = scipy.linalg.eigh(x / units)
+        return units * ((eigenvectors * np.clip(eigenvalues, 0, None)) @ eigenvectors.T)
 
     # cluster in three dimensions
     dimensions = [
@@ -2471,16 +2474,38 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
     eigenvalues = scipy.linalg.eigvalsh(S[:M, :M])
     assert eigenvalues.min() < -1e-8 * np.abs(eigenvalues).max()
 
-    # test that the updated weighting matrix is the pseudo-inverse of these covariances with negative eigenvalues
-    #   replaced with zeros
-    expected_W = scipy.linalg.pinvh(replace_negative_eigenvalues(S))
-    np.testing.assert_allclose(few_results.updated_W, expected_W, atol=1e-8 * np.abs(expected_W).max(), rtol=1e-6)
+    # test that the updated weighting matrix is a pseudo-inverse of these covariances with negative eigenvalues replaced
+    #   with zeros, computed after dividing by standard deviations from the sum of the one-way clustered covariances
+    few_subsets = [few_dimensions[0], few_dimensions[1], intersect(*few_dimensions)]
+    summed_S = S.copy()
+    summed_S[:M, :M] = sum(solve(c).moments_covariances[:M, :M] for c in few_subsets)
+    units = np.sqrt(np.outer(summed_S.diagonal(), summed_S.diagonal()))
+    expected_W = scipy.linalg.pinvh(replace_negative_eigenvalues(S, summed_S.diagonal()) / units, rtol=1e-12)
+    np.testing.assert_allclose(
+        few_results.updated_W * units, expected_W, atol=1e-8 * np.abs(expected_W).max(), rtol=1e-6
+    )
 
     # test that parameter covariances are computed with the covariances that are not PSD, and that any negative
     #   eigenvalues of the parameter covariances are replaced with zeros
     sensitivity = few_results.parameter_sensitivity
-    expected_covariances = replace_negative_eigenvalues(sensitivity @ S @ sensitivity.T)
+    expected_covariances = replace_negative_eigenvalues(
+        sensitivity @ S @ sensitivity.T, (sensitivity @ summed_S @ sensitivity.T).diagonal()
+    )
     np.testing.assert_allclose(few_results.parameter_covariances, expected_covariances, atol=1e-14, rtol=1e-8)
+
+    # test that measuring demand-side instruments in different units only changes the units of the weighting matrix
+    moment_units = np.ones(S.shape[0])
+    moment_units[:problem.MD:2] = 100
+    unit_products = np.outer(moment_units, moment_units)
+    units_results = solve(
+        *few_dimensions,
+        demand_instruments=problem.products.ZD * moment_units[:problem.MD],
+        W=problem_results.W / unit_products,
+    )
+    np.testing.assert_allclose(
+        units_results.updated_W * unit_products * units, expected_W, atol=1e-6 * np.abs(expected_W).max(), rtol=1e-6
+    )
+    np.testing.assert_allclose(units_results.parameter_covariances, expected_covariances, atol=1e-10, rtol=1e-6)
 
     # clustering twice by the same IDs is the same as clustering once
     once_results = solve(dimensions[0])
@@ -2509,7 +2534,11 @@ def test_multiway_clustering(simulated_problem: SimulatedProblemFixture) -> None
             )
             clusters = np.column_stack(columns).astype(np.int64)
             results2 = model.fit(cov_type='clustered', clusters=clusters, debiased=False)
-            covariances2 = replace_negative_eigenvalues(np.asarray(results2.cov))
+            subsets = [columns[0], columns[1], intersect(*columns)]
+            variances2 = sum(np.diag(model.fit(cov_type='clustered', clusters=c, debiased=False).cov) for c in subsets)
+            covariances2 = np.asarray(results2.cov)
+            if scipy.linalg.eigvalsh(covariances2).min() < 0:
+                covariances2 = replace_negative_eigenvalues(covariances2, variances2)
             np.testing.assert_allclose(results1.beta, np.c_[results2.params], atol=1e-10, rtol=1e-8)
             np.testing.assert_allclose(
                 results1.parameter_covariances / problem.N, covariances2, atol=1e-14, rtol=1e-8
