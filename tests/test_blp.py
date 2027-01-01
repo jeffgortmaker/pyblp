@@ -1213,6 +1213,48 @@ def test_nested_logit_closed_forms(rho: float) -> None:
     np.testing.assert_allclose(results.xi_by_theta_jacobian[:, 0], xi_by_rho_jacobian, atol=1e-10, rtol=1e-10)
 
 
+@pytest.mark.parametrize('epsilon_scale', [
+    pytest.param(0.85, id="small scale"),
+    pytest.param(1.0, id="default scale"),
+    pytest.param(2.0, id="large scale"),
+])
+def test_epsilon_scale_closed_forms(epsilon_scale: float) -> None:
+    """Test that logit consumer surpluses and elasticities with respect to mean utility match their closed forms when
+    epsilon is scaled.
+    """
+
+    # compute closed forms at observed prices, and surpluses at changed prices, too
+    alpha = -2
+    prices = np.array([0.5, 0.8, 1, 1.2])
+    changed_prices = 1.1 * prices
+    xi = np.array([0.5, 0, 1, 2])
+    delta = alpha * prices + xi
+    exp_utilities = np.exp(delta / epsilon_scale)
+    shares = exp_utilities / (1 + exp_utilities.sum())
+    surplus = epsilon_scale * np.log1p(exp_utilities.sum()) / -alpha
+    changed_exp_utilities = np.exp((alpha * changed_prices + xi) / epsilon_scale)
+    changed_surplus = epsilon_scale * np.log1p(changed_exp_utilities.sum()) / -alpha
+    elasticities = (np.eye(4) - shares) * delta / epsilon_scale
+
+    # evaluate the problem at the true parameter
+    product_data = {
+        'market_ids': np.zeros(4),
+        'firm_ids': np.arange(4),
+        'prices': prices,
+        'shares': shares,
+        'demand_instruments0': np.arange(4),
+    }
+    problem = Problem(Formulation('0 + prices'), product_data, epsilon_scale=epsilon_scale)
+    results = problem.solve(beta=alpha, method='1s', optimization=Optimization('return'))
+
+    # test that the results match the closed forms
+    computed_surplus = results.compute_consumer_surpluses().item()
+    computed_changed_surplus = results.compute_consumer_surpluses(changed_prices).item()
+    np.testing.assert_allclose(computed_surplus, surplus, atol=0, rtol=1e-10)
+    np.testing.assert_allclose(computed_changed_surplus, changed_surplus, atol=0, rtol=1e-10)
+    np.testing.assert_allclose(results.compute_elasticities(name=None), elasticities, atol=0, rtol=1e-10)
+
+
 @pytest.mark.usefixtures('simulated_problem')
 def test_demand_jacobian(simulated_problem: SimulatedProblemFixture) -> None:
     """Use central finite differences to test that analytic values in the Jacobian of shares with respect to prices are
