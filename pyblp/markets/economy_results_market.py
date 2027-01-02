@@ -140,7 +140,7 @@ class EconomyResultsMarket(Market):
         errors: List[Error] = []
         if name is None:
             assert self.delta is not None
-            derivatives = np.ones((self.J, self.I), options.dtype)
+            derivatives = np.full((self.J, self.I), 1 / self.epsilon_scale, options.dtype)
             variable = self.delta
         else:
             derivatives = self.compute_utility_derivatives(name)
@@ -420,6 +420,10 @@ class EconomyResultsMarket(Market):
         #   the maximum utility for each agent or, with nesting, by the maximum utility in each group for each agent for
         #   robustness to overflow and underflow
         utilities = delta + mu
+        if self.epsilon_scale != 1:
+            assert self.H == 0
+            utilities /= self.epsilon_scale
+
         if self.H == 0:
             utility_reduction = np.clip(utilities.max(axis=0, keepdims=True), 0, None)
             exp_utilities = np.exp(utilities - utility_reduction)
